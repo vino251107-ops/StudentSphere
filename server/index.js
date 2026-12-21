@@ -2,15 +2,62 @@
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
+
 require("dns").setDefaultResultOrder("ipv4first");
 require("dotenv").config();
 
 const app = express();
-const PORT = process.env.PORT || 5000;
 
-// Middleware
+// ===============================
+// MIDDLEWARE
+// ===============================
+
 app.use(cors());
 app.use(express.json());
+
+// ===============================
+// MONGODB CONNECTION
+// ===============================
+
+let dbConnectPromise = null;
+
+async function connectDB() {
+  if (mongoose.connection.readyState === 1) {
+    return;
+  }
+
+  if (!process.env.MONGODB_URI) {
+    throw new Error("MONGODB_URI environment variable is missing");
+  }
+
+  if (!dbConnectPromise) {
+    dbConnectPromise = mongoose.connect(
+      process.env.MONGODB_URI,
+      {
+        serverSelectionTimeoutMS: 15000
+      }
+    ).catch((error) => {
+      dbConnectPromise = null;
+      throw error;
+    });
+  }
+
+  await dbConnectPromise;
+}
+
+// Connect to MongoDB before handling API requests
+app.use(async (req, res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (error) {
+    console.error("MongoDB connection failed:", error);
+
+    res.status(500).json({
+      message: "Database connection failed"
+    });
+  }
+});
 
 // ===============================
 // STUDENT DATABASE SCHEMA
@@ -60,7 +107,9 @@ const studentSchema = new mongoose.Schema(
   }
 );
 
-const Student = mongoose.model("Student", studentSchema);
+const Student =
+  mongoose.models.Student ||
+  mongoose.model("Student", studentSchema);
 
 // ===============================
 // HOME ROUTE
@@ -84,7 +133,6 @@ app.get("/api/students", async (req, res) => {
     });
 
     res.status(200).json(students);
-
   } catch (error) {
     console.error("Fetch students error:", error);
 
@@ -111,7 +159,6 @@ app.get("/api/students/:id", async (req, res) => {
     }
 
     res.status(200).json(student);
-
   } catch (error) {
     console.error("Get student error:", error);
 
@@ -173,7 +220,6 @@ app.post("/api/students", async (req, res) => {
       message: "Student registered successfully",
       student: newStudent
     });
-
   } catch (error) {
     console.error("Add student error:", error);
 
@@ -226,7 +272,6 @@ app.put("/api/students/:id", async (req, res) => {
       message: "Student updated successfully",
       student: updatedStudent
     });
-
   } catch (error) {
     console.error("Update student error:", error);
 
@@ -255,7 +300,6 @@ app.delete("/api/students/:id", async (req, res) => {
     res.status(200).json({
       message: "Student deleted successfully"
     });
-
   } catch (error) {
     console.error("Delete student error:", error);
 
@@ -266,31 +310,7 @@ app.delete("/api/students/:id", async (req, res) => {
 });
 
 // ===============================
-// MONGODB CONNECTION
+// EXPORT EXPRESS APP FOR VERCEL
 // ===============================
 
-async function startServer() {
-  try {
-    if (!process.env.MONGODB_URI) {
-      throw new Error("MONGODB_URI is missing from .env");
-    }
-
-    await mongoose.connect(process.env.MONGODB_URI, {
-      serverSelectionTimeoutMS: 15000
-    });
-
-    console.log("MongoDB connected successfully!");
-
-    app.listen(PORT, () => {
-      console.log(
-        `StudentSphere API running at http://localhost:${PORT}`
-      );
-    });
-
-  } catch (error) {
-    console.error("MongoDB connection failed:");
-    console.error(error);
-  }
-}
-
-startServer();
+module.exports = app;
