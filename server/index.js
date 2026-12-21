@@ -1,135 +1,296 @@
 
 const express = require("express");
 const cors = require("cors");
-const fs = require("fs");
-const path = require("path");
+const mongoose = require("mongoose");
+require("dns").setDefaultResultOrder("ipv4first");
 require("dotenv").config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-const DATA_FILE = path.join(__dirname, "students.json");
-
 // Middleware
 app.use(cors());
 app.use(express.json());
 
-// Read student records
-function getStudents() {
-  try {
-    return JSON.parse(fs.readFileSync(DATA_FILE, "utf8"));
-  } catch (error) {
-    return [];
+// ===============================
+// STUDENT DATABASE SCHEMA
+// ===============================
+
+const studentSchema = new mongoose.Schema(
+  {
+    id: {
+      type: String,
+      required: true,
+      unique: true
+    },
+    name: {
+      type: String,
+      required: true,
+      trim: true
+    },
+    email: {
+      type: String,
+      required: true,
+      trim: true,
+      lowercase: true
+    },
+    phone: {
+      type: String,
+      required: true
+    },
+    department: {
+      type: String,
+      required: true
+    },
+    year: {
+      type: String,
+      required: true
+    },
+    gender: {
+      type: String,
+      required: true
+    },
+    createdAt: {
+      type: Date,
+      default: Date.now
+    }
+  },
+  {
+    versionKey: false
   }
-}
+);
 
-// Save student records
-function saveStudents(students) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(students, null, 2));
-}
+const Student = mongoose.model("Student", studentSchema);
 
-// Home route
+// ===============================
+// HOME ROUTE
+// ===============================
+
 app.get("/", (req, res) => {
   res.json({
     message: "Welcome to StudentSphere API!",
-    status: "Server is running successfully",
+    status: "Server is running successfully"
   });
 });
 
-// GET all students
-app.get("/api/students", (req, res) => {
-  res.json(getStudents());
-});
+// ===============================
+// GET ALL STUDENTS
+// ===============================
 
-// GET student by ID
-app.get("/api/students/:id", (req, res) => {
-  const student = getStudents().find(
-    (s) => s.id === req.params.id
-  );
+app.get("/api/students", async (req, res) => {
+  try {
+    const students = await Student.find().sort({
+      createdAt: -1
+    });
 
-  if (!student) {
-    return res.status(404).json({ message: "Student not found" });
-  }
+    res.status(200).json(students);
 
-  res.json(student);
-});
+  } catch (error) {
+    console.error("Fetch students error:", error);
 
-// ADD student
-app.post("/api/students", (req, res) => {
-  const { name, email, phone, department, year, gender } = req.body;
-
-  if (!name || !email || !phone || !department || !year || !gender) {
-    return res.status(400).json({
-      message: "Please provide all student details",
+    res.status(500).json({
+      message: "Failed to fetch students"
     });
   }
-
-  const students = getStudents();
-
-  const newStudent = {
-    id: "STU" + Date.now().toString().slice(-6),
-    name,
-    email,
-    phone,
-    department,
-    year,
-    gender,
-    createdAt: new Date().toISOString(),
-  };
-
-  students.push(newStudent);
-  saveStudents(students);
-
-  res.status(201).json({
-    message: "Student registered successfully",
-    student: newStudent,
-  });
 });
 
-// UPDATE student
-app.put("/api/students/:id", (req, res) => {
-  const students = getStudents();
+// ===============================
+// GET STUDENT BY ID
+// ===============================
 
-  const index = students.findIndex(
-    (s) => s.id === req.params.id
-  );
+app.get("/api/students/:id", async (req, res) => {
+  try {
+    const student = await Student.findOne({
+      id: req.params.id
+    });
 
-  if (index === -1) {
-    return res.status(404).json({ message: "Student not found" });
+    if (!student) {
+      return res.status(404).json({
+        message: "Student not found"
+      });
+    }
+
+    res.status(200).json(student);
+
+  } catch (error) {
+    console.error("Get student error:", error);
+
+    res.status(500).json({
+      message: "Failed to fetch student"
+    });
   }
-
-  students[index] = {
-    ...students[index],
-    ...req.body,
-    id: students[index].id,
-  };
-
-  saveStudents(students);
-
-  res.json({
-    message: "Student updated successfully",
-    student: students[index],
-  });
 });
 
-// DELETE student
-app.delete("/api/students/:id", (req, res) => {
-  const students = getStudents();
+// ===============================
+// ADD NEW STUDENT
+// ===============================
 
-  const updatedStudents = students.filter(
-    (s) => s.id !== req.params.id
-  );
+app.post("/api/students", async (req, res) => {
+  try {
+    const {
+      name,
+      email,
+      phone,
+      department,
+      year,
+      gender
+    } = req.body;
 
-  if (updatedStudents.length === students.length) {
-    return res.status(404).json({ message: "Student not found" });
+    if (
+      !name ||
+      !email ||
+      !phone ||
+      !department ||
+      !year ||
+      !gender
+    ) {
+      return res.status(400).json({
+        message: "Please provide all student details"
+      });
+    }
+
+    const existingStudent = await Student.findOne({
+      email: email.trim().toLowerCase()
+    });
+
+    if (existingStudent) {
+      return res.status(409).json({
+        message: "Student email already exists"
+      });
+    }
+
+    const newStudent = await Student.create({
+      id: "STU" + Date.now().toString().slice(-6),
+      name,
+      email,
+      phone,
+      department,
+      year,
+      gender
+    });
+
+    res.status(201).json({
+      message: "Student registered successfully",
+      student: newStudent
+    });
+
+  } catch (error) {
+    console.error("Add student error:", error);
+
+    res.status(500).json({
+      message: "Failed to register student"
+    });
   }
-
-  saveStudents(updatedStudents);
-
-  res.json({ message: "Student deleted successfully" });
 });
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`StudentSphere API running at http://localhost:${PORT}`);
+// ===============================
+// UPDATE STUDENT
+// ===============================
+
+app.put("/api/students/:id", async (req, res) => {
+  try {
+    const {
+      name,
+      email,
+      phone,
+      department,
+      year,
+      gender
+    } = req.body;
+
+    const updatedStudent = await Student.findOneAndUpdate(
+      {
+        id: req.params.id
+      },
+      {
+        name,
+        email,
+        phone,
+        department,
+        year,
+        gender
+      },
+      {
+        new: true,
+        runValidators: true
+      }
+    );
+
+    if (!updatedStudent) {
+      return res.status(404).json({
+        message: "Student not found"
+      });
+    }
+
+    res.status(200).json({
+      message: "Student updated successfully",
+      student: updatedStudent
+    });
+
+  } catch (error) {
+    console.error("Update student error:", error);
+
+    res.status(500).json({
+      message: "Failed to update student"
+    });
+  }
 });
+
+// ===============================
+// DELETE STUDENT
+// ===============================
+
+app.delete("/api/students/:id", async (req, res) => {
+  try {
+    const deletedStudent = await Student.findOneAndDelete({
+      id: req.params.id
+    });
+
+    if (!deletedStudent) {
+      return res.status(404).json({
+        message: "Student not found"
+      });
+    }
+
+    res.status(200).json({
+      message: "Student deleted successfully"
+    });
+
+  } catch (error) {
+    console.error("Delete student error:", error);
+
+    res.status(500).json({
+      message: "Failed to delete student"
+    });
+  }
+});
+
+// ===============================
+// MONGODB CONNECTION
+// ===============================
+
+async function startServer() {
+  try {
+    if (!process.env.MONGODB_URI) {
+      throw new Error("MONGODB_URI is missing from .env");
+    }
+
+    await mongoose.connect(process.env.MONGODB_URI, {
+      serverSelectionTimeoutMS: 15000
+    });
+
+    console.log("MongoDB connected successfully!");
+
+    app.listen(PORT, () => {
+      console.log(
+        `StudentSphere API running at http://localhost:${PORT}`
+      );
+    });
+
+  } catch (error) {
+    console.error("MongoDB connection failed:");
+    console.error(error);
+  }
+}
+
+startServer();
