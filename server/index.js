@@ -45,7 +45,7 @@ async function connectDB() {
   await dbConnectPromise;
 }
 
-// Connect to MongoDB before handling API requests
+// Connect to MongoDB before API requests
 app.use(async (req, res, next) => {
   try {
     await connectDB();
@@ -310,7 +310,17 @@ app.delete("/api/students/:id", async (req, res) => {
 });
 
 // ===============================
-// EXPORT EXPRESS APP FOR VERCEL
+// LOCAL SERVER + VERCEL EXPORT
 // ===============================
+
+if (!process.env.VERCEL) {
+  const PORT = process.env.PORT || 5000;
+
+  app.listen(PORT, () => {
+    console.log(
+      `StudentSphere API running at http://localhost:${PORT}`
+    );
+  });
+}
 
 module.exports = app;

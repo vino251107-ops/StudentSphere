@@ -5,7 +5,8 @@ import StudentForm from "./components/StudentForm";
 import DepartmentChart from "./components/DepartmentChart";
 import StudentGrowthChart from "./components/StudentGrowthChart";
 
-const API_URL = "http://localhost:5000/api/students";
+
+const API_URL = `${import.meta.env.VITE_API_URL || "http://localhost:5000"}/api/students`;
 
 function App() {
   // STUDENT DATA
