@@ -1,115 +1,73 @@
 
 const express = require("express");
 const cors = require("cors");
-const mongoose = require("mongoose");
+const { neon } = require("@neondatabase/serverless");
 
-require("dns").setDefaultResultOrder("ipv4first");
 require("dotenv").config();
 
 const app = express();
-
-// ===============================
-// MIDDLEWARE
-// ===============================
 
 app.use(cors());
 app.use(express.json());
 
 // ===============================
-// MONGODB CONNECTION
+// NEON DATABASE CONNECTION
 // ===============================
 
-let dbConnectPromise = null;
+const connectionString =
+  process.env.DATABASE_URL ||
+  process.env.DATABASE_URL_DATABASE_URL ||
+  process.env.DATABASE_URL_POSTGRES_URL ||
+  process.env.KEEP_STORAGE_FOR_NOW_DATABASE_URL ||
+  process.env.KEEP_STORAGE_FOR_NOW_POSTGRES_URL;
+
+if (!connectionString) {
+  console.error("Neon DATABASE_URL is missing!");
+}
+
+const sql = connectionString ? neon(connectionString) : null;
+
+let tableReady = null;
 
 async function connectDB() {
-  if (mongoose.connection.readyState === 1) {
-    return;
+  if (!sql) {
+    throw new Error("Neon database connection string is missing");
   }
 
-  if (!process.env.MONGODB_URI) {
-    throw new Error("MONGODB_URI environment variable is missing");
-  }
-
-  if (!dbConnectPromise) {
-    dbConnectPromise = mongoose.connect(
-      process.env.MONGODB_URI,
-      {
-        serverSelectionTimeoutMS: 15000
-      }
-    ).catch((error) => {
-      dbConnectPromise = null;
+  if (!tableReady) {
+    tableReady = sql.query(`
+      CREATE TABLE IF NOT EXISTS students (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL UNIQUE,
+        phone TEXT NOT NULL,
+        department TEXT NOT NULL,
+        year TEXT NOT NULL,
+        gender TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `).catch((error) => {
+      tableReady = null;
       throw error;
     });
   }
 
-  await dbConnectPromise;
+  await tableReady;
 }
 
-// Connect to MongoDB before API requests
+// Connect before API requests
 app.use(async (req, res, next) => {
   try {
     await connectDB();
     next();
   } catch (error) {
-    console.error("MongoDB connection failed:", error);
+    console.error("Neon connection failed:", error.message);
 
     res.status(500).json({
       message: "Database connection failed"
     });
   }
 });
-
-// ===============================
-// STUDENT DATABASE SCHEMA
-// ===============================
-
-const studentSchema = new mongoose.Schema(
-  {
-    id: {
-      type: String,
-      required: true,
-      unique: true
-    },
-    name: {
-      type: String,
-      required: true,
-      trim: true
-    },
-    email: {
-      type: String,
-      required: true,
-      trim: true,
-      lowercase: true
-    },
-    phone: {
-      type: String,
-      required: true
-    },
-    department: {
-      type: String,
-      required: true
-    },
-    year: {
-      type: String,
-      required: true
-    },
-    gender: {
-      type: String,
-      required: true
-    },
-    createdAt: {
-      type: Date,
-      default: Date.now
-    }
-  },
-  {
-    versionKey: false
-  }
-);
-
-const Student =
-  mongoose.models.Student ||
-  mongoose.model("Student", studentSchema);
 
 // ===============================
 // HOME ROUTE
@@ -128,9 +86,19 @@ app.get("/", (req, res) => {
 
 app.get("/api/students", async (req, res) => {
   try {
-    const students = await Student.find().sort({
-      createdAt: -1
-    });
+    const students = await sql.query(`
+      SELECT
+        id,
+        name,
+        email,
+        phone,
+        department,
+        year,
+        gender,
+        created_at AS "createdAt"
+      FROM students
+      ORDER BY created_at DESC
+    `);
 
     res.status(200).json(students);
   } catch (error) {
@@ -148,17 +116,20 @@ app.get("/api/students", async (req, res) => {
 
 app.get("/api/students/:id", async (req, res) => {
   try {
-    const student = await Student.findOne({
-      id: req.params.id
-    });
+    const students = await sql.query(
+      `SELECT id, name, email, phone, department, year, gender,
+       created_at AS "createdAt"
+       FROM students WHERE id = $1`,
+      [req.params.id]
+    );
 
-    if (!student) {
+    if (students.length === 0) {
       return res.status(404).json({
         message: "Student not found"
       });
     }
 
-    res.status(200).json(student);
+    res.status(200).json(students[0]);
   } catch (error) {
     console.error("Get student error:", error);
 
@@ -196,29 +167,41 @@ app.post("/api/students", async (req, res) => {
       });
     }
 
-    const existingStudent = await Student.findOne({
-      email: email.trim().toLowerCase()
-    });
+    const cleanEmail = email.trim().toLowerCase();
 
-    if (existingStudent) {
+    const existing = await sql.query(
+      "SELECT id FROM students WHERE email = $1",
+      [cleanEmail]
+    );
+
+    if (existing.length > 0) {
       return res.status(409).json({
         message: "Student email already exists"
       });
     }
 
-    const newStudent = await Student.create({
-      id: "STU" + Date.now().toString().slice(-6),
-      name,
-      email,
-      phone,
-      department,
-      year,
-      gender
-    });
+    const id = "STU" + Date.now().toString().slice(-6);
+
+    const result = await sql.query(
+      `INSERT INTO students
+       (id, name, email, phone, department, year, gender)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING id, name, email, phone, department, year, gender,
+       created_at AS "createdAt"`,
+      [
+        id,
+        name.trim(),
+        cleanEmail,
+        phone,
+        department,
+        year,
+        gender
+      ]
+    );
 
     res.status(201).json({
       message: "Student registered successfully",
-      student: newStudent
+      student: result[0]
     });
   } catch (error) {
     console.error("Add student error:", error);
@@ -244,25 +227,29 @@ app.put("/api/students/:id", async (req, res) => {
       gender
     } = req.body;
 
-    const updatedStudent = await Student.findOneAndUpdate(
-      {
-        id: req.params.id
-      },
-      {
+    const result = await sql.query(
+      `UPDATE students
+       SET name = $1,
+           email = $2,
+           phone = $3,
+           department = $4,
+           year = $5,
+           gender = $6
+       WHERE id = $7
+       RETURNING id, name, email, phone, department, year, gender,
+       created_at AS "createdAt"`,
+      [
         name,
-        email,
+        email.trim().toLowerCase(),
         phone,
         department,
         year,
-        gender
-      },
-      {
-        new: true,
-        runValidators: true
-      }
+        gender,
+        req.params.id
+      ]
     );
 
-    if (!updatedStudent) {
+    if (result.length === 0) {
       return res.status(404).json({
         message: "Student not found"
       });
@@ -270,7 +257,7 @@ app.put("/api/students/:id", async (req, res) => {
 
     res.status(200).json({
       message: "Student updated successfully",
-      student: updatedStudent
+      student: result[0]
     });
   } catch (error) {
     console.error("Update student error:", error);
@@ -287,11 +274,12 @@ app.put("/api/students/:id", async (req, res) => {
 
 app.delete("/api/students/:id", async (req, res) => {
   try {
-    const deletedStudent = await Student.findOneAndDelete({
-      id: req.params.id
-    });
+    const result = await sql.query(
+      "DELETE FROM students WHERE id = $1 RETURNING id",
+      [req.params.id]
+    );
 
-    if (!deletedStudent) {
+    if (result.length === 0) {
       return res.status(404).json({
         message: "Student not found"
       });
